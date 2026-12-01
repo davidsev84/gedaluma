@@ -3,7 +3,8 @@ import { supabase } from '../lib/supabase';
 import { Eye, AlertCircle, CheckCircle, X, Download, Package, FileText, Search, Pencil, Save, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { generatePDF, generateInventoryPDF } from '../lib/pdfGenerator';
-import { mockIslas } from '../data/mock';
+import { categories, mockIslas } from '../data/mock';
+import { calculateEvaluationV3, isLegacyEvaluation } from '../lib/evaluationCalculator';
 import { useAuth } from '../context/AuthContext';
 
 export function History() {
@@ -237,13 +238,16 @@ export function History() {
         .from('responses')
         .select('*')
         .eq('evaluation_id', evaluation.id);
-      if (!error && data) {
+      if (!error && data && data.length > 0) {
         setEvalResponses(data);
+      } else if (Array.isArray(evaluation.responses) && evaluation.responses.length > 0) {
+        setEvalResponses(evaluation.responses);
       } else {
         setEvalResponses([]);
       }
     } catch (err) {
       console.error('Error:', err);
+      setEvalResponses(Array.isArray(evaluation.responses) ? evaluation.responses : []);
     } finally {
       setLoadingDetails(false);
     }
@@ -978,12 +982,69 @@ export function History() {
               )}
             </div>
             
-            <div className="grid grid-cols-2 gap-4" style={{ marginBottom: '20px', padding: '16px', background: 'var(--surface-color)', borderRadius: '10px', border: '1px solid var(--border-color)', fontSize: '0.88rem' }}>
+            <div className="grid grid-cols-2 gap-4" style={{ marginBottom: '16px', padding: '16px', background: 'var(--surface-color)', borderRadius: '10px', border: '1px solid var(--border-color)', fontSize: '0.88rem' }}>
               <div><strong>Isla:</strong> ISLA {selectedEval.isla_name}</div>
               <div><strong>Evaluador:</strong> {selectedEval.evaluator_name}</div>
               <div><strong>Fecha:</strong> {new Date(selectedEval.created_at || selectedEval.date).toLocaleString()}</div>
-              <div><strong>Puntaje Obtenido:</strong> <span style={{ fontWeight: 900, color: '#009C48' }}>{Number(selectedEval.total_score || 0).toFixed(2)}%</span></div>
+              <div>
+                <strong>Puntaje Obtenido:</strong>{' '}
+                <span style={{ fontWeight: 900, color: '#009C48' }}>{Number(selectedEval.total_score || 0).toFixed(2)}%</span>
+                {selectedEval.evaluator_role !== 'ghost' && (
+                  <span style={{ marginLeft: '8px', fontSize: '0.72rem', padding: '2px 7px', borderRadius: '6px', background: isLegacyEvaluation(selectedEval, evalResponses) ? 'rgba(100,116,139,0.16)' : 'rgba(0,156,72,0.14)', color: isLegacyEvaluation(selectedEval, evalResponses) ? '#475569' : '#009C48', fontWeight: 700 }}>
+                    {isLegacyEvaluation(selectedEval, evalResponses) ? 'Encuesta v2.0 (Archivada)' : 'Matriz Maestra v3.0'}
+                  </span>
+                )}
+              </div>
             </div>
+
+            {/* Desglose por Área y Alertas Críticas (solo evaluaciones Matriz v3.0) */}
+            {!loadingDetails && selectedEval.evaluator_role !== 'ghost' && !isLegacyEvaluation(selectedEval, evalResponses) && evalResponses.length > 0 && (() => {
+              const histCalc = calculateEvaluationV3(evalResponses, categories);
+              return (
+                <div className="flex flex-col gap-3" style={{ marginBottom: '20px' }}>
+                  {histCalc.criticalAlerts.length > 0 && (
+                    <div style={{ padding: '12px 14px', borderRadius: '10px', background: 'rgba(239, 68, 68, 0.08)', border: '2px solid #ef4444' }}>
+                      <div style={{ fontWeight: 900, fontSize: '0.86rem', color: '#b91c1c', marginBottom: '6px' }}>
+                        🚩 Alertas de KPIs Críticos ({histCalc.criticalAlerts.length})
+                      </div>
+                      {histCalc.criticalAlerts.map(al => (
+                        <div key={al.kpiId} style={{ fontSize: '0.8rem', color: '#991b1b', marginBottom: '4px' }}>
+                          <strong>{al.severity === 'priority' ? '[ACCIÓN PRIORITARIA 0%]' : '[CRÍTICO 40%]'} [{al.code}]</strong> {al.text} — <em>{al.observation}</em>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div style={{ padding: '12px 14px', borderRadius: '10px', background: 'var(--bg-color)', border: '1px solid var(--border-color)', overflowX: 'auto' }}>
+                    <h4 style={{ fontSize: '0.88rem', fontWeight: 800, color: '#009C48', marginBottom: '8px' }}>
+                      Desglose por Área (Matriz Maestra v3.0)
+                    </h4>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', textAlign: 'left' }}>
+                      <thead>
+                        <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}>
+                          <th style={{ padding: '5px' }}>Área</th>
+                          <th style={{ padding: '5px', textAlign: 'center' }}>Peso</th>
+                          <th style={{ padding: '5px', textAlign: 'center' }}>Res. Área</th>
+                          <th style={{ padding: '5px', textAlign: 'center' }}>Aporte Final</th>
+                          <th style={{ padding: '5px', textAlign: 'center' }}>Estado</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {histCalc.areas.map(a => (
+                          <tr key={a.areaCode} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                            <td style={{ padding: '5px', fontWeight: 700 }}>{a.areaName}</td>
+                            <td style={{ padding: '5px', textAlign: 'center' }}>{a.weight}%</td>
+                            <td style={{ padding: '5px', textAlign: 'center', fontWeight: 700 }}>{a.areaResultPercent !== null ? `${a.areaResultPercent.toFixed(2)}%` : '—'}</td>
+                            <td style={{ padding: '5px', textAlign: 'center', fontWeight: 800, color: '#009C48' }}>{a.finalContributionPercent !== null ? `${a.finalContributionPercent.toFixed(2)}%` : '—'}</td>
+                            <td style={{ padding: '5px', textAlign: 'center', fontWeight: 700 }}>{a.status}{a.naCount > 0 ? ` (${a.naCount} N/A)` : ''}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
 
             <h3 className="text-lg mb-3" style={{ fontWeight: 700 }}>Respuestas y Evidencias Registradas</h3>
             {loadingDetails ? (

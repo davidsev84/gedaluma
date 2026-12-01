@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
-import { categories, ghostCategories } from '../data/mock';
+import { categories, categoriesV2Archived, ghostCategories } from '../data/mock';
+import { calculateEvaluationV3, isLegacyEvaluation } from './evaluationCalculator';
 
 export const generatePDF = (
   evaluation: any, 
@@ -9,12 +10,22 @@ export const generatePDF = (
   try {
     const doc = new jsPDF();
     const isGhost = evaluation.evaluator_role === 'ghost';
+    const isLegacy = !isGhost && isLegacyEvaluation(evaluation, responses);
+    const activeCategories = isGhost
+      ? ghostCategories
+      : (isLegacy ? categoriesV2Archived : categories);
+    const v3Calc = (!isGhost && !isLegacy) ? calculateEvaluationV3(responses, categories) : null;
     
     // Header Title
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(16);
     doc.setTextColor(0, 156, 72); // Coco Express Green
-    doc.text(isGhost ? 'Reporte Cliente Fantasma - GEDALUMA' : 'Reporte de Evaluacion - GEDALUMA v3.0', 20, 18);
+    const reportTitle = isGhost
+      ? 'Reporte Cliente Fantasma - GEDALUMA'
+      : isLegacy
+        ? 'Reporte de Evaluacion Historica - GEDALUMA (v2.0 Archivada)'
+        : 'Reporte de Evaluacion - Matriz Maestra GEDALUMA v3.0';
+    doc.text(reportTitle, 20, 18);
     
     // Subencabezado destacado con el nombre del empleado evaluado
     const empName = evaluation.evaluated_employee || evaluation.employee_name || 'N/A';
@@ -28,7 +39,10 @@ export const generatePDF = (
     doc.setTextColor(50, 50, 50);
     doc.text(`Isla: ISLA ${evaluation.isla_name || 'Desconocida'}`, 20, 36);
 
-    const finalScore = Number(evaluation.total_score || 0);
+    const hasComputedV3Score = v3Calc !== null && v3Calc.globalStatus === 'Completa' && v3Calc.finalScorePercent !== null;
+    const finalScore = hasComputedV3Score
+      ? (v3Calc!.finalScorePercent as number)
+      : Number(evaluation.total_score || 0);
 
     if (!isGhost) {
       doc.text(`Evaluador / Auditor: ${evaluation.evaluator_name || 'N/A'}`, 20, 43);
@@ -36,7 +50,10 @@ export const generatePDF = (
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(12);
       doc.setTextColor(0, 156, 72);
-      doc.text(`Puntaje Total Ponderado: ${finalScore.toFixed(2)}%`, 20, 58);
+      const scoreLabel = (v3Calc && v3Calc.globalStatus !== 'Completa' && !evaluation.total_score)
+        ? 'Puntaje Global: PENDIENTE (sin nota final)'
+        : `Nota Final Ponderada: ${finalScore.toFixed(2)}%`;
+      doc.text(scoreLabel, 20, 58);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(10);
       doc.setTextColor(50, 50, 50);
@@ -50,7 +67,7 @@ export const generatePDF = (
       let accionText = 'Reconocimiento en acta mensual.';
       if (finalScore < 75) {
         bonoText = 'No califica al bono en el periodo';
-        accionText = 'Capacitación obligatoria y auditoría de seguimiento.';
+        accionText = 'Capacitacion obligatoria y auditoria de seguimiento.';
       } else if (finalScore < 90) {
         bonoText = 'Califica 50% del bono';
         accionText = 'Plan de refuerzo individual por Richard.';
@@ -67,21 +84,82 @@ export const generatePDF = (
     }
 
     doc.setFont('helvetica', 'normal');
-    let currentY = isGhost ? 97 : 75;
+    let currentY = isGhost ? 97 : 74;
 
-    // 2. ALERTAS CRÍTICAS (Sección resaltada si hay KPIs críticos con 40% o 0%)
+    // 1B. TABLA RESUMEN POR ÁREA (SOLO MATRIZ v3.0)
+    if (v3Calc) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(0, 156, 72);
+      doc.text('Resumen Ponderado por Area (Matriz Maestra v3.0 - 7 Areas / 42 KPIs):', 20, currentY);
+      currentY += 5;
+
+      // Encabezado de tabla
+      doc.setFillColor(0, 156, 72);
+      doc.rect(18, currentY, 174, 7, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(255, 255, 255);
+      doc.text('Area', 20, currentY + 4.8);
+      doc.text('Peso', 100, currentY + 4.8);
+      doc.text('KPIs', 115, currentY + 4.8);
+      doc.text('Res. Area', 132, currentY + 4.8);
+      doc.text('Aporte', 153, currentY + 4.8);
+      doc.text('Estado', 171, currentY + 4.8);
+      currentY += 8.5;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      v3Calc.areas.forEach((a, idx) => {
+        if (idx % 2 === 0) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(18, currentY - 3.2, 174, 5.5, 'F');
+        }
+        doc.setTextColor(30, 41, 59);
+        const shortName = a.areaName.length > 42 ? a.areaName.slice(0, 42) + '...' : a.areaName;
+        doc.text(shortName, 20, currentY);
+        doc.text(`${a.weight}%`, 100, currentY);
+        doc.text(`${a.answeredCount}/${a.activeKpisCount}${a.naCount > 0 ? ` (${a.naCount} NA)` : ''}`, 113, currentY);
+        doc.text(a.areaResultPercent !== null ? `${a.areaResultPercent.toFixed(2)}%` : '-', 133, currentY);
+        doc.text(a.finalContributionPercent !== null ? `${a.finalContributionPercent.toFixed(2)}%` : '-', 153, currentY);
+
+        if (a.status === 'Completa') doc.setTextColor(0, 156, 72);
+        else if (a.status === 'Sin aplicables') doc.setTextColor(220, 38, 38);
+        else doc.setTextColor(180, 83, 9);
+        doc.text(a.status, 171, currentY);
+        currentY += 5.5;
+      });
+
+      // Fila total
+      doc.setFillColor(241, 245, 249);
+      doc.rect(18, currentY - 3.2, 174, 6.2, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(0, 0, 0);
+      doc.text('TOTAL GLOBAL', 20, currentY + 0.5);
+      doc.text('100%', 100, currentY + 0.5);
+      doc.text(`${v3Calc.totalAnsweredKpis}/${v3Calc.totalActiveKpis}`, 115, currentY + 0.5);
+      doc.text('-', 133, currentY + 0.5);
+      doc.setTextColor(0, 156, 72);
+      doc.text(v3Calc.finalScorePercent !== null ? `${v3Calc.finalScorePercent.toFixed(2)}%` : 'Sin emitir', 153, currentY + 0.5);
+      doc.text(v3Calc.globalStatus, 171, currentY + 0.5);
+      currentY += 9;
+    }
+
+    // 2. ALERTAS CRÍTICAS (Sección resaltada si hay KPIs críticos con 0% o 40%)
     if (!isGhost) {
       const criticalFindings: any[] = [];
-      categories.forEach((cat: any) => {
+      activeCategories.forEach((cat: any) => {
         cat.questions.forEach((q: any) => {
           if (q.isCritical) {
             const resp = responses.find(r => r.question_id === q.id || r.id === q.id);
             const val = resp?.value;
             if (val === 40 || val === '40' || val === '40%' || val === 0 || val === '0' || val === '0%' || val === 'NO') {
+              const isZero = val === 0 || val === '0' || val === '0%' || val === 'NO';
               criticalFindings.push({
                 category: cat.name,
                 question: q,
                 value: val,
+                isZero,
                 observation: resp?.observation || 'Sin observacion registrada',
                 photo: resp?.photo_data || resp?.photoData
               });
@@ -91,22 +169,35 @@ export const generatePDF = (
       });
 
       if (criticalFindings.length > 0) {
-        doc.setFillColor(254, 242, 242);
-        doc.setDrawColor(239, 68, 68);
-        doc.rect(18, currentY, 174, 12 + (criticalFindings.length * 10), 'FD');
-
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(10.5);
-        doc.setTextColor(185, 28, 28);
-        doc.text(`[ALERTA CRITICA] Indicadores con calificacion deficiente (40% o 0%):`, 22, currentY + 7);
-
-        let alertItemY = currentY + 13;
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8.5);
-        criticalFindings.forEach((cf) => {
+        const wrappedLines = criticalFindings.map((cf) => {
+          const priorityTag = cf.isZero ? '[ACCION PRIORITARIA - 0%]' : '[ALERTA CRITICA - 40%]';
+          const alertLine = `- ${priorityTag} [${cf.question.code || 'KPI'}] ${cf.question.text} | Accion: ${cf.observation}`;
+          return doc.splitTextToSize(alertLine, 164);
+        });
+        const totalAlertLines = wrappedLines.reduce((acc, lines) => acc + lines.length, 0);
+        const boxHeight = 14 + (totalAlertLines * 4.2);
+
+        if (currentY + boxHeight > 270) {
+          doc.addPage();
+          currentY = 20;
+        }
+
+        doc.setFillColor(254, 242, 242);
+        doc.setDrawColor(239, 68, 68);
+        doc.rect(18, currentY, 174, boxHeight, 'FD');
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(185, 28, 28);
+        doc.text(`[ALERTAS DE KPIS CRITICOS] (${criticalFindings.length} indicador(es) en 0% o 40% - Sin penalizacion matematica adicional):`, 22, currentY + 6.5);
+
+        let alertItemY = currentY + 12.5;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.5);
+        wrappedLines.forEach((splitAlert) => {
           doc.setTextColor(153, 27, 27);
-          const alertLine = `- [${cf.question.code || 'KPI'}] ${cf.question.text} -> Calificacion: ${cf.value}% | Accion: ${cf.observation}`;
-          const splitAlert = doc.splitTextToSize(alertLine, 164);
           doc.text(splitAlert, 24, alertItemY);
           alertItemY += splitAlert.length * 4.2;
         });
@@ -126,8 +217,6 @@ export const generatePDF = (
     doc.setTextColor(0, 0, 0);
     doc.text(isGhost ? 'Detalle de Cuestionario y Evidencias:' : 'Desglose de Evaluacion por Categoria y Evidencias:', 20, currentY);
     currentY += 8;
-    
-    const activeCategories = isGhost ? ghostCategories : categories;
 
     activeCategories.forEach((cat: any, catIdx: number) => {
       if (currentY > 250) {
@@ -140,12 +229,16 @@ export const generatePDF = (
       doc.setTextColor(0, 156, 72);
       
       const catCode = cat.id ? `CAT-${cat.id}` : `CAT-${catIdx + 1}`;
+      const areaStats = v3Calc ? v3Calc.areas.find(a => a.areaCode === cat.code) : null;
       const catHeader = !isGhost
-        ? `Categoria: ${cat.name} (Peso: ${cat.weight}%)`
+        ? areaStats && areaStats.areaResultPercent !== null && areaStats.finalContributionPercent !== null
+          ? `Categoria: ${cat.name} (Peso: ${cat.weight}% | Res: ${areaStats.areaResultPercent.toFixed(2)}% | Aporte: ${areaStats.finalContributionPercent.toFixed(2)}%)`
+          : `Categoria: ${cat.name} (Peso: ${cat.weight}%)`
         : `Categoria ${catIdx + 1} [${catCode}]: ${cat.name}`;
       
-      doc.text(catHeader, 20, currentY);
-      currentY += 7;
+      const splitCatHeader = doc.splitTextToSize(catHeader, 170);
+      doc.text(splitCatHeader, 20, currentY);
+      currentY += (splitCatHeader.length * 4.8) + 2;
       
       cat.questions.forEach((q: any, idx: number) => {
         const resp = responses.find(r => r.question_id === q.id || r.id === q.id); 

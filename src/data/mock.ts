@@ -69,8 +69,9 @@ export const getStoredIslaEmployeeMap = (): Record<string, string[]> => {
   return defaultIslaEmployeeMap;
 };
 
-import { categoriesV3 } from './categories_v3';
-export { categoriesV3 };
+import { categoriesV3, SURVEY_VERSION_V3, SURVEY_MATRIX_TITLE, SURVEY_TOTAL_ACTIVE_KPIS } from './categories_v3';
+import { categoriesV2Archived, SURVEY_VERSION_V2_ARCHIVED } from './categories_v2_archived';
+export { categoriesV3, categoriesV2Archived, SURVEY_VERSION_V3, SURVEY_VERSION_V2_ARCHIVED, SURVEY_MATRIX_TITLE, SURVEY_TOTAL_ACTIVE_KPIS };
 
 export const categories: CategoryV3[] = categoriesV3;
 

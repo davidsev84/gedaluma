@@ -7,7 +7,8 @@ import {
   MapPin, CheckCircle2, ChevronRight, FileText, UserPlus, UserMinus, Gift, Package, Tag, X, Plus, Calendar as CalendarIcon
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { mockIslas, mockEmployees, ghostCategories, penaltyCatalog, calculatePenaltyAmount, getStoredIslas, saveStoredIslas } from '../data/mock';
+import { mockIslas, mockEmployees, categories, ghostCategories, penaltyCatalog, calculatePenaltyAmount, getStoredIslas, saveStoredIslas } from '../data/mock';
+import { calculateEvaluationV3, isLegacyEvaluation } from '../lib/evaluationCalculator';
 import type { Isla } from '../types';
 import { generateInventoryPDF } from '../lib/pdfGenerator';
 import { ProductCatalogModal } from '../components/ProductCatalogModal';
@@ -1310,24 +1311,43 @@ export function Dashboard() {
                   Desglose de Auditorías Realizadas en Isla {selectedIsla.name}
                 </h3>
                 <div style={{ maxHeight: '450px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  {selectedIslaStats.audEvals.map((ev) => (
-                    <div key={ev.id} style={{ padding: '16px', border: '1px solid var(--border-color)', borderRadius: '10px', background: 'var(--surface-color)' }}>
-                      <div className="flex justify-between items-center" style={{ marginBottom: '8px' }}>
-                        <span style={{ fontWeight: 800, fontSize: '1rem' }}>
-                          Auditoría: {ev.evaluator_name || 'Supervisor'}
-                        </span>
-                        <span style={{ fontWeight: 800, fontSize: '1.2rem', color: getScoreColor(ev.total_score) }}>
-                          {Number(ev.total_score).toFixed(1)}%
-                        </span>
+                  {selectedIslaStats.audEvals.map((ev) => {
+                    const evResps = responses.filter(r => r.evaluation_id === ev.id);
+                    const legacyEv = isLegacyEvaluation(ev, evResps);
+                    const evCalc = !legacyEv && evResps.length > 0 ? calculateEvaluationV3(evResps, categories) : null;
+                    const storedAlerts = Array.isArray(ev.critical_alerts) ? ev.critical_alerts : [];
+                    const priorityAlerts = evCalc
+                      ? evCalc.priorityZeroCriticalAlerts
+                      : storedAlerts.filter((a: any) => a.severity === 'priority' || a.scorePercent === 0);
+
+                    return (
+                      <div key={ev.id} style={{ padding: '16px', border: priorityAlerts.length > 0 ? '2px solid #ef4444' : '1px solid var(--border-color)', borderRadius: '10px', background: 'var(--surface-color)' }}>
+                        <div className="flex justify-between items-center" style={{ marginBottom: '8px' }}>
+                          <span style={{ fontWeight: 800, fontSize: '1rem' }}>
+                            Auditoría: {ev.evaluator_name || 'Supervisor'}
+                            <span style={{ marginLeft: '6px', fontSize: '0.7rem', padding: '1px 6px', borderRadius: '6px', background: legacyEv ? 'rgba(100,116,139,0.15)' : 'rgba(0,156,72,0.12)', color: legacyEv ? '#475569' : '#009C48', fontWeight: 700 }}>
+                              {legacyEv ? 'v2.0' : 'v3.0'}
+                            </span>
+                          </span>
+                          <span style={{ fontWeight: 800, fontSize: '1.2rem', color: getScoreColor(ev.total_score) }}>
+                            {Number(ev.total_score).toFixed(2)}%
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                          Vendedora: <strong>{ev.evaluated_employee || 'N/A'}</strong> | Fecha: {new Date(ev.date || ev.created_at).toLocaleDateString()}
+                        </div>
+                        <div style={{ fontSize: '0.82rem', marginTop: '6px', color: 'var(--text-secondary)' }}>
+                          Estado: <span style={{ fontWeight: 700, color: getScoreColor(ev.total_score) }}>{ev.status || 'Completada'}</span>
+                        </div>
+                        {priorityAlerts.length > 0 && (
+                          <div style={{ marginTop: '8px', padding: '8px 10px', borderRadius: '8px', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid #ef4444', color: '#b91c1c', fontSize: '0.78rem' }}>
+                            <strong>🚩 ACCIÓN PRIORITARIA ({priorityAlerts.length} KPI crítico en 0%):</strong>{' '}
+                            {priorityAlerts.map((a: any) => `[${a.code}]`).join(', ')}
+                          </div>
+                        )}
                       </div>
-                      <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                        Vendedora: <strong>{ev.evaluated_employee || 'N/A'}</strong> | Fecha: {new Date(ev.date || ev.created_at).toLocaleDateString()}
-                      </div>
-                      <div style={{ fontSize: '0.82rem', marginTop: '6px', color: 'var(--text-secondary)' }}>
-                        Estado: <span style={{ fontWeight: 700, color: getScoreColor(ev.total_score) }}>{ev.status || 'Completada'}</span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {selectedIslaStats.audEvals.length === 0 && (
                     <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-secondary)' }}>
                       No hay auditorías registradas para esta isla.
@@ -1342,7 +1362,7 @@ export function Dashboard() {
                   Resumen de Desempeño General
                 </h3>
                 <p className="text-muted" style={{ fontSize: '0.9rem', marginBottom: '16px' }}>
-                  Auditorías evaluadas en base a las 7 categorías operativas (A a G).
+                  Auditorías evaluadas con la Matriz Maestra GEDALUMA v3.0 (7 áreas · 42 KPIs activos).
                 </p>
 
                 <div style={{ background: 'var(--bg-color)', padding: '20px', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
@@ -1354,6 +1374,45 @@ export function Dashboard() {
                     Basado en {selectedIslaStats.audCount} auditorías completadas por supervisores.
                   </p>
                 </div>
+
+                {/* Alertas de KPIs Críticos en 0% de la Isla */}
+                {(() => {
+                  const islandZeroAlerts: Array<{ date: string; code: string; text: string; observation: string }> = [];
+                  selectedIslaStats.audEvals.slice(0, 5).forEach((ev) => {
+                    const evResps = responses.filter(r => r.evaluation_id === ev.id);
+                    const legacyEv = isLegacyEvaluation(ev, evResps);
+                    const evCalc = !legacyEv && evResps.length > 0 ? calculateEvaluationV3(evResps, categories) : null;
+                    const alerts = evCalc
+                      ? evCalc.priorityZeroCriticalAlerts
+                      : (Array.isArray(ev.critical_alerts) ? ev.critical_alerts.filter((a: any) => a.severity === 'priority' || a.scorePercent === 0) : []);
+                    alerts.forEach((a: any) => {
+                      islandZeroAlerts.push({
+                        date: new Date(ev.date || ev.created_at).toLocaleDateString(),
+                        code: a.code,
+                        text: a.text,
+                        observation: a.observation
+                      });
+                    });
+                  });
+
+                  if (islandZeroAlerts.length === 0) return null;
+                  return (
+                    <div style={{ marginTop: '16px', padding: '14px', borderRadius: '10px', background: 'rgba(239, 68, 68, 0.08)', border: '2px solid #ef4444' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#b91c1c', fontWeight: 900, fontSize: '0.88rem', marginBottom: '8px' }}>
+                        <ShieldAlert size={18} />
+                        Alertas de Acción Prioritaria (KPIs Críticos en 0%)
+                      </div>
+                      <div className="flex flex-col gap-2" style={{ maxHeight: '180px', overflowY: 'auto' }}>
+                        {islandZeroAlerts.map((al, i) => (
+                          <div key={i} style={{ padding: '8px', borderRadius: '6px', background: 'var(--surface-color)', fontSize: '0.78rem', borderLeft: '3px solid #dc2626' }}>
+                            <div style={{ fontWeight: 800, color: '#b91c1c' }}>[{al.code}] {al.text} <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>({al.date})</span></div>
+                            <div style={{ color: 'var(--text-secondary)' }}>{al.observation}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           )}

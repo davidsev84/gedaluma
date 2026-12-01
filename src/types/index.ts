@@ -74,7 +74,10 @@ export interface QuestionV3 {
   code: string;
   text: string;
   isCritical: boolean;
+  baseWeight?: number; // percentage e.g. 1.8182
+  baseWeightDecimal?: number; // decimal e.g. 0.0181818...
   rubrics: RubricMap;
+  evidenceRule?: string;
   type?: 'kpi_choice' | 'text';
   pendingConfirmation?: boolean;
 }
@@ -83,8 +86,73 @@ export interface CategoryV3 {
   id: string;
   code: string;
   name: string;
-  weight: number;
+  weight: number; // percentage e.g. 20
+  weightDecimal?: number; // decimal e.g. 0.2
   questions: QuestionV3[];
+}
+
+export type AreaCalculationStatus = 'Pendiente' | 'Sin aplicables' | 'Completa';
+export type GlobalEvaluationStatus = 'Pendiente' | 'Completa';
+
+export interface KpiCalculationResult {
+  kpiId: string;
+  code: string;
+  areaCode: string;
+  text: string;
+  isCritical: boolean;
+  rawValue: string | number | null | undefined;
+  numericValue: number | null; // 1.0, 0.7, 0.4, 0.0 or null
+  isNA: boolean;
+  isAnswered: boolean;
+  baseWeight: number; // decimal (0..1)
+  applicableWeight: number; // decimal (0..1)
+  grossContribution: number; // decimal (0..1)
+  finalContribution: number | null; // decimal (0..1), null if area not Completa
+}
+
+export interface AreaCalculationResult {
+  areaId: string;
+  areaCode: string;
+  areaName: string;
+  weight: number; // percentage (e.g. 20)
+  weightDecimal: number; // decimal (e.g. 0.20)
+  activeKpisCount: number;
+  answeredCount: number;
+  numericAnsweredCount: number;
+  naCount: number;
+  applicableWeight: number; // decimal
+  grossContribution: number; // decimal
+  status: AreaCalculationStatus;
+  areaResult: number | null; // decimal (0..1), null if not Completa
+  areaResultPercent: number | null; // percentage (0..100), null if not Completa
+  finalContribution: number | null; // decimal (0..weightDecimal), null if not Completa
+  finalContributionPercent: number | null; // percentage (0..weight), null if not Completa
+  kpis: KpiCalculationResult[];
+}
+
+export interface CriticalAlertItem {
+  areaCode: string;
+  areaName: string;
+  kpiId: string;
+  code: string;
+  text: string;
+  scorePercent: number; // 0 or 40
+  severity: 'priority' | 'warning'; // 0% => priority (Acción Prioritaria), 40% => warning
+  observation: string;
+  hasPhoto: boolean;
+}
+
+export interface EvaluationCalculationResult {
+  surveyVersion: string;
+  areas: AreaCalculationResult[];
+  totalActiveKpis: number;
+  totalAnsweredKpis: number;
+  completedAreasCount: number;
+  globalStatus: GlobalEvaluationStatus;
+  finalScoreDecimal: number | null; // 0..1 or null if not Completa
+  finalScorePercent: number | null; // 0..100 (rounded to 2 decimals) or null if not Completa
+  criticalAlerts: CriticalAlertItem[];
+  priorityZeroCriticalAlerts: CriticalAlertItem[];
 }
 
 export interface Category {
